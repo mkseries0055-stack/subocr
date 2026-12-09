@@ -28,11 +28,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.max
 
 data class VideoInfo(val uri: Uri, val width: Int, val height: Int, val durationMs: Long)
@@ -75,7 +79,8 @@ fun fmt(ms: Long): String {
     val h = s / 3600
     val m = (s % 3600) / 60
     val sec = s % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+    else String.format(Locale.US, "%02d:%02d", m, sec)
 }
 
 class MainActivity : ComponentActivity() {
@@ -93,6 +98,7 @@ class MainActivity : ComponentActivity() {
 fun App() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
 
     var info by remember { mutableStateOf<VideoInfo?>(null) }
     var posMs by remember { mutableFloatStateOf(0f) }
@@ -106,6 +112,18 @@ fun App() {
     val languages = listOf("English", "Japanese", "Chinese", "Korean", "Hindi")
     var lang by remember { mutableStateOf("English") }
     var langMenu by remember { mutableStateOf(false) }
+    var intervalMs by remember { mutableLongStateOf(500L) }
+
+    var processing by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var foundCount by remember { mutableIntStateOf(0) }
+    var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
+    var job by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(processing) {
+        view.keepScreenOn = processing
+        onDispose { view.keepScreenOn = false }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -116,8 +134,24 @@ fun App() {
                 } else {
                     info = i
                     frame = null
+                    cues = emptyList()
                     posMs = i.durationMs * 0.1f
                 }
+            }
+        }
+    }
+
+    val saver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(toSrt(cues).toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(context, "SRT saved", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -139,7 +173,11 @@ fun App() {
         Text("Extract hardcoded subtitles to SRT", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(16.dp))
 
-        Button(onClick = { picker.launch(arrayOf("video/*")) }, modifier = Modifier.fillMaxWidth()) {
+        Button(
+            onClick = { picker.launch(arrayOf("video/*")) },
+            enabled = !processing,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text(if (info == null) "Select Video" else "Change Video")
         }
 
@@ -237,7 +275,9 @@ fun App() {
                     Text("Selection: $selW × $selH")
                     Spacer(Modifier.height(8.dp))
                     Box {
-                        OutlinedButton(onClick = { langMenu = true }) { Text("Language: $lang") }
+                        OutlinedButton(onClick = { langMenu = true }, enabled = !processing) {
+                            Text("Language: $lang")
+                        }
                         DropdownMenu(expanded = langMenu, onDismissRequest = { langMenu = false }) {
                             languages.forEach { l ->
                                 DropdownMenuItem(
@@ -247,16 +287,97 @@ fun App() {
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Scan every", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1000L to "1 s", 500L to "0.5 s", 250L to "0.25 s").forEach { (v, label) ->
+                            if (intervalMs == v) {
+                                Button(
+                                    onClick = { intervalMs = v },
+                                    enabled = !processing,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) { Text(label) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { intervalMs = v },
+                                    enabled = !processing,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) { Text(label) }
+                            }
+                        }
+                    }
                 }
             }
 
             Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = {
-                    Toast.makeText(context, "OCR engine comes in step 2", Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Process Video") }
+            if (!processing) {
+                Button(
+                    onClick = {
+                        val area = Area(
+                            xPct.coerceIn(0f, 100f - wPct),
+                            yPct.coerceIn(0f, 100f - hPct),
+                            wPct,
+                            hPct
+                        )
+                        processing = true
+                        progress = 0f
+                        foundCount = 0
+                        cues = emptyList()
+                        job = scope.launch(Dispatchers.Default) {
+                            try {
+                                val result = extractSubtitles(context, i, area, lang, intervalMs) { p, c ->
+                                    progress = p
+                                    foundCount = c
+                                }
+                                cues = result
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, "Done: ${result.size} lines", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            } finally {
+                                processing = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Process Video") }
+            } else {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Text("${(progress * 100).toInt()}%  •  $foundCount lines found")
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Cancel")
+                }
+            }
+
+            if (!processing && cues.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Found ${cues.size} subtitle lines", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = { saver.launch("subtitles.srt") }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Save SRT")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        cues.take(40).forEach { c ->
+                            Text(
+                                "${fmt(c.startMs)}  ${c.text.replace("\n", " ")}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
