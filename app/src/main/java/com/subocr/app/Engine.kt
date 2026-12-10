@@ -16,6 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
 
 data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
@@ -88,6 +89,8 @@ suspend fun extractSubtitles(
     area: Area,
     lang: String,
     intervalMs: Long,
+    startMs: Long,
+    endMs: Long,
     onProgress: (Float, Int) -> Unit
 ): List<Cue> {
     val retriever = MediaMetadataRetriever()
@@ -101,14 +104,18 @@ suspend fun extractSubtitles(
         val ax = area.xPct.coerceIn(0f, 100f - aw)
         val ay = area.yPct.coerceIn(0f, 100f - ah)
 
+        val from = startMs.coerceIn(0L, info.durationMs)
+        val to = endMs.coerceIn(from, info.durationMs)
+        val span = max(1L, to - from)
+
         var current: CueBuilder? = null
         var curKey = ""
-        var prevT = 0L
+        var prevT = from
         var lastSig: IntArray? = null
         var lastText = ""
 
-        var t = 0L
-        while (t <= info.durationMs) {
+        var t = from
+        while (t <= to) {
             currentCoroutineContext().ensureActive()
 
             val frame = retriever.getFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
@@ -160,12 +167,12 @@ suspend fun extractSubtitles(
 
             t += intervalMs
             val pending = if (current != null) 1 else 0
-            onProgress((t.toFloat() / info.durationMs.toFloat()).coerceIn(0f, 1f), cues.size + pending)
+            onProgress(((t - from).toFloat() / span.toFloat()).coerceIn(0f, 1f), cues.size + pending)
         }
 
         val last = current
         if (last != null) {
-            cues.add(Cue(last.startMs, minOf(info.durationMs, prevT + intervalMs / 2), last.best()))
+            cues.add(Cue(last.startMs, minOf(to, prevT + intervalMs / 2), last.best()))
         }
     } finally {
         retriever.release()
