@@ -114,6 +114,9 @@ fun App() {
     var langMenu by remember { mutableStateOf(false) }
     var intervalMs by remember { mutableLongStateOf(500L) }
 
+    var rangeStartMs by remember { mutableLongStateOf(0L) }
+    var rangeEndMs by remember { mutableLongStateOf(0L) }
+
     var processing by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var foundCount by remember { mutableIntStateOf(0) }
@@ -135,6 +138,8 @@ fun App() {
                     info = i
                     frame = null
                     cues = emptyList()
+                    rangeStartMs = 0L
+                    rangeEndMs = i.durationMs
                     posMs = i.durationMs * 0.1f
                 }
             }
@@ -240,6 +245,51 @@ fun App() {
             Spacer(Modifier.height(12.dp))
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
+                    Text("Processing Time Range", style = MaterialTheme.typography.titleMedium)
+                    Text("${fmt(rangeStartMs)} – ${fmt(rangeEndMs)}")
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val p = posMs.toLong()
+                                if (p < rangeEndMs) rangeStartMs = p
+                                else Toast.makeText(context, "Start must be before end", Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = !processing,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("Set Start") }
+                        OutlinedButton(
+                            onClick = {
+                                val p = posMs.toLong()
+                                if (p > rangeStartMs) rangeEndMs = p
+                                else Toast.makeText(context, "End must be after start", Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = !processing,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("Set End") }
+                        OutlinedButton(
+                            onClick = {
+                                rangeStartMs = 0L
+                                rangeEndMs = i.durationMs
+                            },
+                            enabled = !processing,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("Reset") }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Move the timeline above, then tap Set Start or Set End.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
                     Text("Adjust Subtitle Area", style = MaterialTheme.typography.titleMedium)
 
                     Text("Width  ${wPct.toInt()}%")
@@ -321,13 +371,17 @@ fun App() {
                             wPct,
                             hPct
                         )
+                        val from = rangeStartMs
+                        val to = rangeEndMs
                         processing = true
                         progress = 0f
                         foundCount = 0
                         cues = emptyList()
                         job = scope.launch(Dispatchers.Default) {
                             try {
-                                val result = extractSubtitles(context, i, area, lang, intervalMs) { p, c ->
+                                val result = extractSubtitles(
+                                    context, i, area, lang, intervalMs, from, to
+                                ) { p, c ->
                                     progress = p
                                     foundCount = c
                                 }
