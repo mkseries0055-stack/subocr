@@ -13,12 +13,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -29,7 +32,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,6 +90,14 @@ fun fmt(ms: Long): String {
     else String.format(Locale.US, "%02d:%02d", m, sec)
 }
 
+fun fmtFull(ms: Long): String {
+    val h = ms / 3600000
+    val m = (ms % 3600000) / 60000
+    val s = (ms % 60000) / 1000
+    val x = ms % 1000
+    return String.format(Locale.US, "%02d:%02d:%02d:%03d", h, m, s, x)
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,6 +107,100 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+@Composable
+fun TimeField(
+    label: String,
+    value: String,
+    hint: String,
+    maxLen: Int,
+    modifier: Modifier,
+    onChange: (String) -> Unit
+) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = value,
+            onValueChange = { v -> onChange(v.filter { it.isDigit() }.take(maxLen)) },
+            placeholder = {
+                Text(hint, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, textAlign = TextAlign.Center),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+fun TimeDialog(title: String, currentMs: Long, onDismiss: () -> Unit, onOk: (Long) -> Unit) {
+    val ch = (currentMs / 3600000).toInt()
+    val cm = ((currentMs % 3600000) / 60000).toInt()
+    val cs = ((currentMs % 60000) / 1000).toInt()
+    val cx = (currentMs % 1000).toInt()
+    var hh by remember { mutableStateOf("") }
+    var mm by remember { mutableStateOf("") }
+    var ss by remember { mutableStateOf("") }
+    var xx by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f),
+        title = { Text(title) },
+        text = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TimeField("hh", hh, String.format(Locale.US, "%02d", ch), 2, Modifier.weight(1f)) { hh = it }
+                TimeField("mm", mm, String.format(Locale.US, "%02d", cm), 2, Modifier.weight(1f)) { mm = it }
+                TimeField("ss", ss, String.format(Locale.US, "%02d", cs), 2, Modifier.weight(1f)) { ss = it }
+                TimeField("msec", xx, String.format(Locale.US, "%03d", cx), 3, Modifier.weight(1f)) { xx = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val h = hh.toIntOrNull() ?: ch
+                val m = mm.toIntOrNull() ?: cm
+                val s = ss.toIntOrNull() ?: cs
+                val x = xx.toIntOrNull() ?: cx
+                onOk(h * 3600000L + m * 60000L + s * 1000L + x)
+            }) { Text("OK") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("CANCEL") } }
+    )
+}
+
+@Composable
+fun EditDialog(
+    index: Int,
+    cue: Cue,
+    onSave: (String) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember(cue) { mutableStateOf(cue.text) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit line ${index + 1}") },
+        text = {
+            Column {
+                Text("${fmt(cue.startMs)} → ${fmt(cue.endMs)}", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onDelete) {
+                    Text("Delete this line", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(text) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -116,12 +225,17 @@ fun App() {
 
     var rangeStartMs by remember { mutableLongStateOf(0L) }
     var rangeEndMs by remember { mutableLongStateOf(0L) }
+    var timeDialog by remember { mutableIntStateOf(0) }
 
     var processing by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var foundCount by remember { mutableIntStateOf(0) }
     var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
     var job by remember { mutableStateOf<Job?>(null) }
+
+    var editIndex by remember { mutableIntStateOf(-1) }
+    var findText by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
 
     DisposableEffect(processing) {
         view.keepScreenOn = processing
@@ -168,6 +282,27 @@ fun App() {
         if (b != null) frame = b
     }
 
+    val idx = editIndex
+    if (idx in cues.indices) {
+        EditDialog(
+            index = idx,
+            cue = cues[idx],
+            onSave = { newText ->
+                cues = if (newText.isBlank()) {
+                    cues.filterIndexed { k, _ -> k != idx }
+                } else {
+                    cues.toMutableList().also { it[idx] = it[idx].copy(text = newText.trim()) }
+                }
+                editIndex = -1
+            },
+            onDelete = {
+                cues = cues.filterIndexed { k, _ -> k != idx }
+                editIndex = -1
+            },
+            onDismiss = { editIndex = -1 }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -188,6 +323,41 @@ fun App() {
 
         val i = info
         if (i != null) {
+            if (timeDialog == 1) {
+                TimeDialog(
+                    title = "Select Start Time",
+                    currentMs = rangeStartMs,
+                    onDismiss = { timeDialog = 0 },
+                    onOk = { v ->
+                        val t = v.coerceIn(0L, i.durationMs)
+                        if (t < rangeEndMs) {
+                            rangeStartMs = t
+                            posMs = t.toFloat()
+                        } else {
+                            Toast.makeText(context, "Start must be before end", Toast.LENGTH_SHORT).show()
+                        }
+                        timeDialog = 0
+                    }
+                )
+            }
+            if (timeDialog == 2) {
+                TimeDialog(
+                    title = "Select End Time",
+                    currentMs = rangeEndMs,
+                    onDismiss = { timeDialog = 0 },
+                    onOk = { v ->
+                        val t = v.coerceIn(0L, i.durationMs)
+                        if (t > rangeStartMs) {
+                            rangeEndMs = t
+                            posMs = t.toFloat()
+                        } else {
+                            Toast.makeText(context, "End must be after start", Toast.LENGTH_SHORT).show()
+                        }
+                        timeDialog = 0
+                    }
+                )
+            }
+
             Spacer(Modifier.height(16.dp))
 
             val bmp = frame
@@ -246,44 +416,35 @@ fun App() {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Processing Time Range", style = MaterialTheme.typography.titleMedium)
-                    Text("${fmt(rangeStartMs)} – ${fmt(rangeEndMs)}")
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = {
-                                val p = posMs.toLong()
-                                if (p < rangeEndMs) rangeStartMs = p
-                                else Toast.makeText(context, "Start must be before end", Toast.LENGTH_SHORT).show()
-                            },
+                            onClick = { timeDialog = 1 },
                             enabled = !processing,
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(0.dp)
-                        ) { Text("Set Start") }
+                        ) { Text("${fmtFull(rangeStartMs)} ✎", fontSize = 13.sp) }
                         OutlinedButton(
-                            onClick = {
-                                val p = posMs.toLong()
-                                if (p > rangeStartMs) rangeEndMs = p
-                                else Toast.makeText(context, "End must be after start", Toast.LENGTH_SHORT).show()
-                            },
+                            onClick = { timeDialog = 2 },
                             enabled = !processing,
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(0.dp)
-                        ) { Text("Set End") }
-                        OutlinedButton(
-                            onClick = {
-                                rangeStartMs = 0L
-                                rangeEndMs = i.durationMs
-                            },
-                            enabled = !processing,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(0.dp)
-                        ) { Text("Reset") }
+                        ) { Text("${fmtFull(rangeEndMs)} ✎", fontSize = 13.sp) }
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        "Move the timeline above, then tap Set Start or Set End.",
-                        style = MaterialTheme.typography.bodySmall
+                        "SCAN DURATION  ${fmtFull(rangeEndMs - rangeStartMs)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center
                     )
+                    TextButton(
+                        onClick = {
+                            rangeStartMs = 0L
+                            rangeEndMs = i.durationMs
+                        },
+                        enabled = !processing
+                    ) { Text("Reset full video") }
                 }
             }
 
@@ -421,13 +582,59 @@ fun App() {
                         Button(onClick = { saver.launch("subtitles.srt") }, modifier = Modifier.fillMaxWidth()) {
                             Text("Save SRT")
                         }
-                        Spacer(Modifier.height(8.dp))
-                        cues.take(40).forEach { c ->
-                            Text(
-                                "${fmt(c.startMs)}  ${c.text.replace("\n", " ")}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Spacer(Modifier.height(4.dp))
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("Find & Replace", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedTextField(
+                            value = findText,
+                            onValueChange = { findText = it },
+                            label = { Text("Find") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedTextField(
+                            value = replaceText,
+                            onValueChange = { replaceText = it },
+                            label = { Text("Replace with") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (findText.isNotEmpty()) {
+                                    var changed = 0
+                                    cues = cues.map { c ->
+                                        if (c.text.contains(findText)) {
+                                            changed++
+                                            c.copy(text = c.text.replace(findText, replaceText))
+                                        } else c
+                                    }
+                                    Toast.makeText(context, "Changed $changed lines", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Replace All") }
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("Tap a line to edit", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(4.dp))
+                        cues.forEachIndexed { n, c ->
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { editIndex = n }
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                Text(
+                                    "${n + 1}   ${fmt(c.startMs)} → ${fmt(c.endMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(c.text, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
