@@ -1,9 +1,13 @@
 package com.subocr.app
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -14,6 +18,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,27 +30,29 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.CancellationException
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 data class VideoInfo(val uri: Uri, val width: Int, val height: Int, val durationMs: Long)
 
@@ -81,6 +89,26 @@ fun loadFrame(context: Context, info: VideoInfo, ms: Long): Bitmap? {
     }
 }
 
+fun loadThumbs(context: Context, info: VideoInfo, count: Int): List<Bitmap> {
+    val r = MediaMetadataRetriever()
+    val out = ArrayList<Bitmap>()
+    try {
+        r.setDataSource(context, info.uri)
+        val dw = 160
+        val dh = (dw.toFloat() * info.height / info.width).toInt().coerceAtLeast(1)
+        for (k in 0 until count) {
+            val t = info.durationMs * k / count + info.durationMs / (2 * count)
+            val b = r.getScaledFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, dw, dh)
+            if (b != null) out.add(b)
+        }
+    } catch (e: Exception) {
+        // ignore
+    } finally {
+        r.release()
+    }
+    return out
+}
+
 fun fmt(ms: Long): String {
     val s = ms / 1000
     val h = s / 3600
@@ -105,6 +133,103 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = lightColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) { App() }
             }
+        }
+    }
+}
+
+@Composable
+fun TrimBar(
+    thumbs: List<Bitmap>,
+    durationMs: Long,
+    startMs: Long,
+    endMs: Long,
+    posMs: Long,
+    enabled: Boolean,
+    onStart: (Long) -> Unit,
+    onEnd: (Long) -> Unit,
+    onSeek: (Long) -> Unit
+) {
+    val dur = max(1L, durationMs)
+    val curStart by rememberUpdatedState(startMs)
+    val curEnd by rememberUpdatedState(endMs)
+    val onS by rememberUpdatedState(onStart)
+    val onE by rememberUpdatedState(onEnd)
+    val onK by rememberUpdatedState(onSeek)
+    val imgs = remember(thumbs) { thumbs.map { it.asImageBitmap() } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF1B1B1B))
+            .pointerInput(enabled, dur) {
+                if (enabled) {
+                    detectTapGestures { o ->
+                        onK((o.x / size.width * dur).toLong().coerceIn(0L, dur))
+                    }
+                }
+            }
+            .pointerInput(enabled, dur) {
+                if (enabled) {
+                    var target = 2
+                    detectDragGestures(
+                        onDragStart = { o ->
+                            val w = size.width.toFloat()
+                            val hw = 14.dp.toPx()
+                            val sx = curStart.toFloat() / dur * w + hw / 2
+                            val ex = curEnd.toFloat() / dur * w - hw / 2
+                            val grab = 32.dp.toPx()
+                            target = when {
+                                abs(o.x - sx) <= grab && abs(o.x - sx) <= abs(o.x - ex) -> 0
+                                abs(o.x - ex) <= grab -> 1
+                                else -> 2
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            val ms = (change.position.x / size.width * dur).toLong().coerceIn(0L, dur)
+                            when (target) {
+                                0 -> onS(ms)
+                                1 -> onE(ms)
+                                else -> onK(ms)
+                            }
+                        }
+                    )
+                }
+            }
+    ) {
+        Row(Modifier.fillMaxSize()) {
+            imgs.forEach { b ->
+                Image(
+                    bitmap = b,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val sx = startMs.toFloat() / dur * w
+            val ex = endMs.toFloat() / dur * w
+            val hw = 14.dp.toPx()
+            val line = 3.dp.toPx()
+            val dim = Color(0xAA000000)
+            val blue = Color(0xFF00B0FF)
+
+            drawRect(dim, Offset(0f, 0f), Size(sx, h))
+            drawRect(dim, Offset(ex, 0f), Size(max(0f, w - ex), h))
+            drawRect(blue, Offset(sx, 0f), Size(max(0f, ex - sx), line))
+            drawRect(blue, Offset(sx, h - line), Size(max(0f, ex - sx), line))
+            drawRoundRect(blue, Offset(sx, 0f), Size(hw, h), CornerRadius(6.dp.toPx()))
+            drawRoundRect(blue, Offset(ex - hw, 0f), Size(hw, h), CornerRadius(6.dp.toPx()))
+
+            val px = posMs.toFloat() / dur * w
+            drawLine(Color(0xFFFFC107), Offset(px, 0f), Offset(px, h), strokeWidth = line)
         }
     }
 }
@@ -207,11 +332,11 @@ fun EditDialog(
 fun App() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val view = LocalView.current
 
     var info by remember { mutableStateOf<VideoInfo?>(null) }
     var posMs by remember { mutableFloatStateOf(0f) }
     var frame by remember { mutableStateOf<Bitmap?>(null) }
+    var thumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
 
     var xPct by remember { mutableFloatStateOf(5f) }
     var yPct by remember { mutableFloatStateOf(78f) }
@@ -227,23 +352,33 @@ fun App() {
     var rangeEndMs by remember { mutableLongStateOf(0L) }
     var timeDialog by remember { mutableIntStateOf(0) }
 
-    var processing by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var foundCount by remember { mutableIntStateOf(0) }
-    var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
-    var job by remember { mutableStateOf<Job?>(null) }
+    val processing by ScanState.running.collectAsState()
+    val progress by ScanState.progress.collectAsState()
+    val foundCount by ScanState.found.collectAsState()
+    val cues by ScanState.cues.collectAsState()
+    val msg by ScanState.message.collectAsState()
 
     var editIndex by remember { mutableIntStateOf(-1) }
     var findText by remember { mutableStateOf("") }
     var replaceText by remember { mutableStateOf("") }
 
-    DisposableEffect(processing) {
-        view.keepScreenOn = processing
-        onDispose { view.keepScreenOn = false }
+    LaunchedEffect(msg) {
+        val m = msg
+        if (m != null) {
+            Toast.makeText(context, m, Toast.LENGTH_SHORT).show()
+            ScanState.message.value = null
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+                // ignore
+            }
             scope.launch {
                 val i = withContext(Dispatchers.IO) { loadInfo(context, uri) }
                 if (i == null) {
@@ -251,7 +386,7 @@ fun App() {
                 } else {
                     info = i
                     frame = null
-                    cues = emptyList()
+                    ScanState.cues.value = emptyList()
                     rangeStartMs = 0L
                     rangeEndMs = i.durationMs
                     posMs = i.durationMs * 0.1f
@@ -275,6 +410,36 @@ fun App() {
         }
     }
 
+    val startScan: () -> Unit = start@{
+        val i = info ?: return@start
+        val intent = Intent(context, ScanService::class.java).apply {
+            action = ScanService.ACTION_START
+            putExtra("uri", i.uri.toString())
+            putExtra("w", i.width)
+            putExtra("h", i.height)
+            putExtra("dur", i.durationMs)
+            putExtra("ax", xPct.coerceIn(0f, 100f - wPct))
+            putExtra("ay", yPct.coerceIn(0f, 100f - hPct))
+            putExtra("aw", wPct)
+            putExtra("ah", hPct)
+            putExtra("lang", lang)
+            putExtra("interval", intervalMs)
+            putExtra("from", rangeStartMs)
+            putExtra("to", rangeEndMs)
+        }
+        context.startForegroundService(intent)
+    }
+
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        startScan()
+    }
+
+    LaunchedEffect(info) {
+        thumbs = emptyList()
+        val i = info ?: return@LaunchedEffect
+        thumbs = withContext(Dispatchers.IO) { loadThumbs(context, i, 8) }
+    }
+
     LaunchedEffect(info, posMs) {
         val i = info ?: return@LaunchedEffect
         delay(150)
@@ -288,7 +453,7 @@ fun App() {
             index = idx,
             cue = cues[idx],
             onSave = { newText ->
-                cues = if (newText.isBlank()) {
+                ScanState.cues.value = if (newText.isBlank()) {
                     cues.filterIndexed { k, _ -> k != idx }
                 } else {
                     cues.toMutableList().also { it[idx] = it[idx].copy(text = newText.trim()) }
@@ -296,7 +461,7 @@ fun App() {
                 editIndex = -1
             },
             onDelete = {
-                cues = cues.filterIndexed { k, _ -> k != idx }
+                ScanState.cues.value = cues.filterIndexed { k, _ -> k != idx }
                 editIndex = -1
             },
             onDismiss = { editIndex = -1 }
@@ -417,6 +582,26 @@ fun App() {
                 Column(Modifier.padding(16.dp)) {
                     Text("Processing Time Range", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
+
+                    TrimBar(
+                        thumbs = thumbs,
+                        durationMs = i.durationMs,
+                        startMs = rangeStartMs,
+                        endMs = rangeEndMs,
+                        posMs = posMs.toLong(),
+                        enabled = !processing,
+                        onStart = { ms ->
+                            rangeStartMs = ms.coerceIn(0L, max(0L, rangeEndMs - 500L))
+                            posMs = rangeStartMs.toFloat()
+                        },
+                        onEnd = { ms ->
+                            rangeEndMs = ms.coerceIn(min(i.durationMs, rangeStartMs + 500L), i.durationMs)
+                            posMs = rangeEndMs.toFloat()
+                        },
+                        onSeek = { ms -> posMs = ms.toFloat() }
+                    )
+
+                    Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { timeDialog = 1 },
@@ -522,124 +707,114 @@ fun App() {
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
             if (!processing) {
+                Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = {
-                        val area = Area(
-                            xPct.coerceIn(0f, 100f - wPct),
-                            yPct.coerceIn(0f, 100f - hPct),
-                            wPct,
-                            hPct
-                        )
-                        val from = rangeStartMs
-                        val to = rangeEndMs
-                        processing = true
-                        progress = 0f
-                        foundCount = 0
-                        cues = emptyList()
-                        job = scope.launch(Dispatchers.Default) {
-                            try {
-                                val result = extractSubtitles(
-                                    context, i, area, lang, intervalMs, from, to
-                                ) { p, c ->
-                                    progress = p
-                                    foundCount = c
-                                }
-                                cues = result
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, "Done: ${result.size} lines", Toast.LENGTH_SHORT).show()
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_LONG).show()
-                                }
-                            } finally {
-                                processing = false
-                            }
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            startScan()
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Process Video") }
-            } else {
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                Text("${(progress * 100).toInt()}%  •  $foundCount lines found")
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Cancel")
+            }
+        }
+
+        if (processing) {
+            Spacer(Modifier.height(16.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Scanning in background", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Text("${(progress * 100).toInt()}%  •  $foundCount lines found")
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "You can leave the app. Progress shows in the notification.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { ScanState.job?.cancel() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Cancel") }
                 }
             }
+        }
 
-            if (!processing && cues.isNotEmpty()) {
-                Spacer(Modifier.height(16.dp))
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Found ${cues.size} subtitle lines", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(8.dp))
-                        Button(onClick = { saver.launch("subtitles.srt") }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Save SRT")
-                        }
+        if (!processing && cues.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Found ${cues.size} subtitle lines", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { saver.launch("subtitles.srt") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Save SRT")
+                    }
 
-                        Spacer(Modifier.height(12.dp))
-                        Text("Find & Replace", style = MaterialTheme.typography.titleSmall)
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedTextField(
-                            value = findText,
-                            onValueChange = { findText = it },
-                            label = { Text("Find") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedTextField(
-                            value = replaceText,
-                            onValueChange = { replaceText = it },
-                            label = { Text("Replace with") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedButton(
-                            onClick = {
-                                if (findText.isNotEmpty()) {
-                                    var changed = 0
-                                    cues = cues.map { c ->
-                                        if (c.text.contains(findText)) {
-                                            changed++
-                                            c.copy(text = c.text.replace(findText, replaceText))
-                                        } else c
-                                    }
-                                    Toast.makeText(context, "Changed $changed lines", Toast.LENGTH_SHORT).show()
+                    Spacer(Modifier.height(12.dp))
+                    Text("Find & Replace", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = findText,
+                        onValueChange = { findText = it },
+                        label = { Text("Find") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = replaceText,
+                        onValueChange = { replaceText = it },
+                        label = { Text("Replace with") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (findText.isNotEmpty()) {
+                                var changed = 0
+                                ScanState.cues.value = cues.map { c ->
+                                    if (c.text.contains(findText)) {
+                                        changed++
+                                        c.copy(text = c.text.replace(findText, replaceText))
+                                    } else c
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Replace All") }
-
-                        Spacer(Modifier.height(12.dp))
-                        Text("Tap a line to edit", style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.height(4.dp))
-                        cues.forEachIndexed { n, c ->
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { editIndex = n }
-                                    .padding(vertical = 6.dp)
-                            ) {
-                                Text(
-                                    "${n + 1}   ${fmt(c.startMs)} → ${fmt(c.endMs)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(c.text, style = MaterialTheme.typography.bodyMedium)
+                                Toast.makeText(context, "Changed $changed lines", Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Replace All") }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text("Tap a line to edit", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    cues.forEachIndexed { n, c ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { editIndex = n }
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Text(
+                                "${n + 1}   ${fmt(c.startMs)} → ${fmt(c.endMs)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(c.text, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
         }
+        Spacer(Modifier.height(24.dp))
     }
 }
