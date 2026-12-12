@@ -343,7 +343,7 @@ fun App() {
     var wPct by remember { mutableFloatStateOf(90f) }
     var hPct by remember { mutableFloatStateOf(20f) }
 
-    val languages = listOf("English", "Japanese", "Chinese", "Korean", "Hindi")
+    val languages = LANGS.map { it.name }
     var lang by remember { mutableStateOf("English") }
     var langMenu by remember { mutableStateOf(false) }
     var intervalMs by remember { mutableLongStateOf(500L) }
@@ -474,7 +474,7 @@ fun App() {
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        Text("Sub OCR", style = MaterialTheme.typography.headlineSmall)
+        Text(APP_NAME, style = MaterialTheme.typography.headlineSmall)
         Text("Extract hardcoded subtitles to SRT", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(16.dp))
 
