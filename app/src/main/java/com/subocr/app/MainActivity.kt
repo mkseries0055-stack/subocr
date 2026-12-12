@@ -9,6 +9,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,11 +18,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -39,8 +43,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -55,6 +62,37 @@ import kotlin.math.max
 import kotlin.math.min
 
 data class VideoInfo(val uri: Uri, val width: Int, val height: Int, val durationMs: Long)
+
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF0288D1),
+    onPrimary = Color.White,
+    background = Color(0xFFF4F7FB),
+    onBackground = Color(0xFF101828),
+    surface = Color(0xFFF4F7FB),
+    onSurface = Color(0xFF101828),
+    surfaceVariant = Color(0xFFE3EAF4),
+    onSurfaceVariant = Color(0xFF344054),
+    outline = Color(0xFF8A94A6),
+    error = Color(0xFFD32F2F)
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF00B0FF),
+    onPrimary = Color(0xFF00212F),
+    background = Color(0xFF0B1220),
+    onBackground = Color(0xFFE6EDF7),
+    surface = Color(0xFF0B1220),
+    onSurface = Color(0xFFE6EDF7),
+    surfaceVariant = Color(0xFF151D30),
+    onSurfaceVariant = Color(0xFFB8C4D9),
+    outline = Color(0xFF5B6B88),
+    error = Color(0xFFFF6B6B)
+)
+
+@Composable
+fun HsubTheme(dark: Boolean, content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
+}
 
 fun loadInfo(context: Context, uri: Uri): VideoInfo? {
     val r = MediaMetadataRetriever()
@@ -73,6 +111,23 @@ fun loadInfo(context: Context, uri: Uri): VideoInfo? {
     } finally {
         r.release()
     }
+}
+
+fun displayName(context: Context, uri: Uri): String {
+    try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (i >= 0) {
+                    val n = c.getString(i)
+                    if (!n.isNullOrBlank()) return n
+                }
+            }
+        }
+    } catch (e: Exception) {
+        // ignore
+    }
+    return uri.lastPathSegment ?: "video"
 }
 
 fun loadFrame(context: Context, info: VideoInfo, ms: Long): Bitmap? {
@@ -118,6 +173,11 @@ fun fmt(ms: Long): String {
     else String.format(Locale.US, "%02d:%02d", m, sec)
 }
 
+fun fmtHms(ms: Long): String {
+    val s = ms / 1000
+    return String.format(Locale.US, "%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+}
+
 fun fmtFull(ms: Long): String {
     val h = ms / 3600000
     val m = (ms % 3600000) / 60000
@@ -129,11 +189,160 @@ fun fmtFull(ms: Long): String {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("hsub", MODE_PRIVATE)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) { App() }
+            var mode by remember { mutableIntStateOf(prefs.getInt("theme", 0)) }
+            val dark = when (mode) {
+                1 -> false
+                2 -> true
+                else -> isSystemInDarkTheme()
+            }
+            HsubTheme(dark) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    App(
+                        dark = dark,
+                        onTheme = { m ->
+                            mode = m
+                            prefs.edit().putInt("theme", m).apply()
+                        }
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+fun ThemeButton(dark: Boolean, onToggle: () -> Unit, onPick: (Int) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .pointerInput(dark) {
+                    detectTapGestures(
+                        onTap = { onToggle() },
+                        onLongPress = { menu = true }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(if (dark) "☀️" else "🌙", fontSize = 18.sp)
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("☀️  Light") }, onClick = { onPick(1); menu = false })
+            DropdownMenuItem(text = { Text("🌙  Dark") }, onClick = { onPick(2); menu = false })
+            DropdownMenuItem(text = { Text("🌓  Auto") }, onClick = { onPick(0); menu = false })
+        }
+    }
+}
+
+@Composable
+fun MiniBox(
+    text: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    fontSize: TextUnit = 12.sp,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text,
+            fontSize = fontSize,
+            maxLines = 1,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+        )
+    }
+}
+
+@Composable
+fun MiniSlider(
+    value: Float,
+    minV: Float,
+    maxV: Float,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onChange: (Float) -> Unit
+) {
+    val onC by rememberUpdatedState(onChange)
+    val hi = if (maxV > minV) maxV else minV + 1f
+    val primary = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .pointerInput(minV, hi, enabled) {
+                if (enabled) {
+                    detectTapGestures { o ->
+                        val r = 8.dp.toPx()
+                        val f = ((o.x - r) / max(1f, size.width - 2 * r)).coerceIn(0f, 1f)
+                        onC(minV + f * (hi - minV))
+                    }
+                }
+            }
+            .pointerInput(minV, hi, enabled) {
+                if (enabled) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        val r = 8.dp.toPx()
+                        val f = ((change.position.x - r) / max(1f, size.width - 2 * r)).coerceIn(0f, 1f)
+                        onC(minV + f * (hi - minV))
+                    }
+                }
+            }
+    ) {
+        val r = 8.dp.toPx()
+        val cy = size.height / 2f
+        val x0 = r
+        val x1 = max(r + 1f, size.width - r)
+        val frac = ((value - minV) / (hi - minV)).coerceIn(0f, 1f)
+        val tx = x0 + (x1 - x0) * frac
+        val th = 3.dp.toPx()
+        drawRoundRect(trackColor, Offset(x0, cy - th / 2f), Size(x1 - x0, th), CornerRadius(th / 2f))
+        drawRoundRect(primary, Offset(x0, cy - th / 2f), Size(tx - x0, th), CornerRadius(th / 2f))
+        drawCircle(
+            if (enabled) primary else trackColor,
+            radius = r - 1.dp.toPx(),
+            center = Offset(tx, cy)
+        )
+    }
+}
+
+@Composable
+fun LabeledSlider(
+    label: String,
+    value: Float,
+    minV: Float,
+    maxV: Float,
+    modifier: Modifier,
+    enabled: Boolean,
+    onChange: (Float) -> Unit
+) {
+    Column(modifier) {
+        Text(
+            "$label  ${value.toInt()}%",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        MiniSlider(value, minV, maxV, Modifier, enabled, onChange)
     }
 }
 
@@ -160,7 +369,7 @@ fun TrimBar(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(50.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(Color(0xFF1B1B1B))
             .pointerInput(enabled, dur) {
@@ -329,11 +538,12 @@ fun EditDialog(
 }
 
 @Composable
-fun App() {
+fun App(dark: Boolean, onTheme: (Int) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var info by remember { mutableStateOf<VideoInfo?>(null) }
+    var fileName by remember { mutableStateOf("") }
     var posMs by remember { mutableFloatStateOf(0f) }
     var frame by remember { mutableStateOf<Bitmap?>(null) }
     var thumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
@@ -347,6 +557,7 @@ fun App() {
     var lang by remember { mutableStateOf("English") }
     var langMenu by remember { mutableStateOf(false) }
     var intervalMs by remember { mutableLongStateOf(500L) }
+    var intMenu by remember { mutableStateOf(false) }
 
     var rangeStartMs by remember { mutableLongStateOf(0L) }
     var rangeEndMs by remember { mutableLongStateOf(0L) }
@@ -381,10 +592,12 @@ fun App() {
             }
             scope.launch {
                 val i = withContext(Dispatchers.IO) { loadInfo(context, uri) }
+                val name = withContext(Dispatchers.IO) { displayName(context, uri) }
                 if (i == null) {
                     Toast.makeText(context, "Could not open this video", Toast.LENGTH_SHORT).show()
                 } else {
                     info = i
+                    fileName = name
                     frame = null
                     ScanState.cues.value = emptyList()
                     rangeStartMs = 0L
@@ -468,26 +681,58 @@ fun App() {
         )
     }
 
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(APP_NAME, style = MaterialTheme.typography.headlineSmall)
-        Text("Extract hardcoded subtitles to SRT", style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(16.dp))
-
-        Button(
-            onClick = { picker.launch(arrayOf("video/*")) },
-            enabled = !processing,
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(if (info == null) "Select Video" else "Change Video")
+            Column {
+                Text(APP_NAME, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Extract hardcoded subtitles to SRT", fontSize = 11.sp, color = labelColor)
+            }
+            ThemeButton(
+                dark = dark,
+                onToggle = { onTheme(if (dark) 1 else 2) },
+                onPick = { m -> onTheme(m) }
+            )
         }
 
         val i = info
-        if (i != null) {
+        if (i == null) {
+            Button(
+                onClick = { picker.launch(arrayOf("video/*")) },
+                enabled = !processing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+            ) { Text("Select Video") }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    fileName,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                MiniBox("Change", Modifier.width(76.dp), !processing) {
+                    picker.launch(arrayOf("video/*"))
+                }
+            }
+
             if (timeDialog == 1) {
                 TimeDialog(
                     title = "Select Start Time",
@@ -523,157 +768,145 @@ fun App() {
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
-
             val bmp = frame
-            if (bmp != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black)
-                ) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val xC = xPct.coerceIn(0f, 100f - wPct)
-                        val yC = yPct.coerceIn(0f, 100f - hPct)
-                        drawRect(
-                            color = Color.Yellow,
-                            topLeft = Offset(size.width * xC / 100f, size.height * yC / 100f),
-                            size = Size(size.width * wPct / 100f, size.height * hPct / 100f),
-                            style = Stroke(width = 3.dp.toPx())
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (bmp != null) {
+                    val ar = bmp.width.toFloat() / bmp.height.toFloat()
+                    val w = if (maxWidth / maxHeight > ar) maxHeight * ar else maxWidth
+                    val h = w / ar
+                    Box(
+                        Modifier
+                            .size(w, h)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black)
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize()
                         )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val xC = xPct.coerceIn(0f, 100f - wPct)
+                            val yC = yPct.coerceIn(0f, 100f - hPct)
+                            drawRect(
+                                color = Color.Yellow,
+                                topLeft = Offset(size.width * xC / 100f, size.height * yC / 100f),
+                                size = Size(size.width * wPct / 100f, size.height * hPct / 100f),
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
                     }
+                } else {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black)
+                    )
                 }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black)
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(fmtHms(posMs.toLong()), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(fmtHms(i.durationMs), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            MiniSlider(posMs, 0f, i.durationMs.toFloat(), Modifier.fillMaxWidth()) { posMs = it }
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("PROCESSING TIME RANGE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                Text(
+                    "Reset",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable(enabled = !processing) {
+                        rangeStartMs = 0L
+                        rangeEndMs = i.durationMs
+                    }
                 )
             }
-
-            Spacer(Modifier.height(12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("${fmt(posMs.toLong())} / ${fmt(i.durationMs)}")
-                    Slider(
-                        value = posMs,
-                        onValueChange = { posMs = it },
-                        valueRange = 0f..max(1f, i.durationMs.toFloat())
-                    )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MiniBox("${fmtFull(rangeStartMs)} ✎", Modifier.weight(1.2f), !processing, 11.sp) {
+                    timeDialog = 1
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("SCAN DURATION", fontSize = 8.sp, maxLines = 1, color = labelColor)
                     Text(
-                        "Drag the timeline and stop where the subtitle is easiest to select.",
-                        style = MaterialTheme.typography.bodySmall
+                        fmtFull(rangeEndMs - rangeStartMs),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
+                }
+                MiniBox("${fmtFull(rangeEndMs)} ✎", Modifier.weight(1.2f), !processing, 11.sp) {
+                    timeDialog = 2
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Processing Time Range", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
+            TrimBar(
+                thumbs = thumbs,
+                durationMs = i.durationMs,
+                startMs = rangeStartMs,
+                endMs = rangeEndMs,
+                posMs = posMs.toLong(),
+                enabled = !processing,
+                onStart = { ms ->
+                    rangeStartMs = ms.coerceIn(0L, max(0L, rangeEndMs - 500L))
+                    posMs = rangeStartMs.toFloat()
+                },
+                onEnd = { ms ->
+                    rangeEndMs = ms.coerceIn(min(i.durationMs, rangeStartMs + 500L), i.durationMs)
+                    posMs = rangeEndMs.toFloat()
+                },
+                onSeek = { ms -> posMs = ms.toFloat() }
+            )
 
-                    TrimBar(
-                        thumbs = thumbs,
-                        durationMs = i.durationMs,
-                        startMs = rangeStartMs,
-                        endMs = rangeEndMs,
-                        posMs = posMs.toLong(),
-                        enabled = !processing,
-                        onStart = { ms ->
-                            rangeStartMs = ms.coerceIn(0L, max(0L, rangeEndMs - 500L))
-                            posMs = rangeStartMs.toFloat()
-                        },
-                        onEnd = { ms ->
-                            rangeEndMs = ms.coerceIn(min(i.durationMs, rangeStartMs + 500L), i.durationMs)
-                            posMs = rangeEndMs.toFloat()
-                        },
-                        onSeek = { ms -> posMs = ms.toFloat() }
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { timeDialog = 1 },
-                            enabled = !processing,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(0.dp)
-                        ) { Text("${fmtFull(rangeStartMs)} ✎", fontSize = 13.sp) }
-                        OutlinedButton(
-                            onClick = { timeDialog = 2 },
-                            enabled = !processing,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(0.dp)
-                        ) { Text("${fmtFull(rangeEndMs)} ✎", fontSize = 13.sp) }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "SCAN DURATION  ${fmtFull(rangeEndMs - rangeStartMs)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center
-                    )
-                    TextButton(
-                        onClick = {
-                            rangeStartMs = 0L
-                            rangeEndMs = i.durationMs
-                        },
-                        enabled = !processing
-                    ) { Text("Reset full video") }
-                }
+            Text("SUBTITLE AREA", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            val xMax = max(1f, 100f - wPct)
+            val yMax = max(1f, 100f - hPct)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LabeledSlider("Width", wPct, 10f, 100f, Modifier.weight(1f), !processing) { wPct = it }
+                LabeledSlider("Height", hPct, 5f, 60f, Modifier.weight(1f), !processing) { hPct = it }
             }
-
-            Spacer(Modifier.height(12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Adjust Subtitle Area", style = MaterialTheme.typography.titleMedium)
-
-                    Text("Width  ${wPct.toInt()}%")
-                    Slider(value = wPct, onValueChange = { wPct = it }, valueRange = 10f..100f)
-
-                    Text("Height  ${hPct.toInt()}%")
-                    Slider(value = hPct, onValueChange = { hPct = it }, valueRange = 5f..60f)
-
-                    val xMax = max(1f, 100f - wPct)
-                    Text("Horizontal Position  ${xPct.coerceIn(0f, xMax).toInt()}%")
-                    Slider(
-                        value = xPct.coerceIn(0f, xMax),
-                        onValueChange = { xPct = it },
-                        valueRange = 0f..xMax
-                    )
-
-                    val yMax = max(1f, 100f - hPct)
-                    Text("Vertical Position  ${yPct.coerceIn(0f, yMax).toInt()}%")
-                    Slider(
-                        value = yPct.coerceIn(0f, yMax),
-                        onValueChange = { yPct = it },
-                        valueRange = 0f..yMax
-                    )
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LabeledSlider(
+                    "H. Position", xPct.coerceIn(0f, xMax), 0f, xMax,
+                    Modifier.weight(1f), !processing
+                ) { xPct = it }
+                LabeledSlider(
+                    "V. Position", yPct.coerceIn(0f, yMax), 0f, yMax,
+                    Modifier.weight(1f), !processing
+                ) { yPct = it }
             }
+            Text(
+                "Video ${i.width}×${i.height}  •  Selection ${(i.width * wPct / 100f).toInt()}×${(i.height * hPct / 100f).toInt()}",
+                fontSize = 10.sp,
+                color = labelColor
+            )
 
-            Spacer(Modifier.height(12.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Video: ${i.width} × ${i.height}, ${fmt(i.durationMs)}")
-                    val selW = (i.width * wPct / 100f).toInt()
-                    val selH = (i.height * hPct / 100f).toInt()
-                    Text("Selection: $selW × $selH")
-                    Spacer(Modifier.height(8.dp))
+            val intervalLabel = when (intervalMs) {
+                1000L -> "1 s"
+                250L -> "0.25 s"
+                else -> "0.5 s"
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("LANGUAGE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = labelColor)
                     Box {
-                        OutlinedButton(onClick = { langMenu = true }, enabled = !processing) {
-                            Text("Language: $lang")
-                        }
+                        MiniBox("$lang  ▾", Modifier.fillMaxWidth(), !processing) { langMenu = true }
                         DropdownMenu(expanded = langMenu, onDismissRequest = { langMenu = false }) {
                             languages.forEach { l ->
                                 DropdownMenuItem(
@@ -683,24 +916,17 @@ fun App() {
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text("Scan every", style = MaterialTheme.typography.bodySmall)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1000L to "1 s", 500L to "0.5 s", 250L to "0.25 s").forEach { (v, label) ->
-                            if (intervalMs == v) {
-                                Button(
-                                    onClick = { intervalMs = v },
-                                    enabled = !processing,
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(0.dp)
-                                ) { Text(label) }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { intervalMs = v },
-                                    enabled = !processing,
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(0.dp)
-                                ) { Text(label) }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("SCAN EVERY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                    Box {
+                        MiniBox("$intervalLabel  ▾", Modifier.fillMaxWidth(), !processing) { intMenu = true }
+                        DropdownMenu(expanded = intMenu, onDismissRequest = { intMenu = false }) {
+                            listOf(1000L to "1 s", 500L to "0.5 s", 250L to "0.25 s").forEach { (v, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = { intervalMs = v; intMenu = false }
+                                )
                             }
                         }
                     }
@@ -708,7 +934,6 @@ fun App() {
             }
 
             if (!processing) {
-                Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = {
                         if (Build.VERSION.SDK_INT >= 33 &&
@@ -721,100 +946,100 @@ fun App() {
                             startScan()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
                 ) { Text("Process Video") }
             }
         }
 
         if (processing) {
-            Spacer(Modifier.height(16.dp))
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Scanning in background", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
+                Column(Modifier.padding(12.dp)) {
+                    Text("Scanning in background", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(8.dp))
-                    Text("${(progress * 100).toInt()}%  •  $foundCount lines found")
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Text("${(progress * 100).toInt()}%  •  $foundCount lines found", fontSize = 12.sp)
                     Text(
                         "You can leave the app. Progress shows in the notification.",
-                        style = MaterialTheme.typography.bodySmall
+                        fontSize = 11.sp
                     )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { ScanState.job?.cancel() },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Cancel") }
+                    Spacer(Modifier.height(6.dp))
+                    MiniBox("Cancel", Modifier.fillMaxWidth()) { ScanState.job?.cancel() }
                 }
             }
         }
 
         if (!processing && cues.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Found ${cues.size} subtitle lines", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { saver.launch("subtitles.srt") }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Save SRT")
+                Column(Modifier.padding(12.dp)) {
+                    Text("Found ${cues.size} subtitle lines", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            val base = fileName.substringBeforeLast('.', fileName).ifBlank { "subtitles" }
+                            saver.launch("$base.srt")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                    ) { Text("Save SRT") }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("FIND & REPLACE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = findText,
+                            onValueChange = { findText = it },
+                            label = { Text("Find") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = replaceText,
+                            onValueChange = { replaceText = it },
+                            label = { Text("Replace") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    MiniBox("Replace All", Modifier.fillMaxWidth()) {
+                        if (findText.isNotEmpty()) {
+                            var changed = 0
+                            ScanState.cues.value = cues.map { c ->
+                                if (c.text.contains(findText)) {
+                                    changed++
+                                    c.copy(text = c.text.replace(findText, replaceText))
+                                } else c
+                            }
+                            Toast.makeText(context, "Changed $changed lines", Toast.LENGTH_SHORT).show()
+                        }
                     }
 
-                    Spacer(Modifier.height(12.dp))
-                    Text("Find & Replace", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = findText,
-                        onValueChange = { findText = it },
-                        label = { Text("Find") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = replaceText,
-                        onValueChange = { replaceText = it },
-                        label = { Text("Replace with") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedButton(
-                        onClick = {
-                            if (findText.isNotEmpty()) {
-                                var changed = 0
-                                ScanState.cues.value = cues.map { c ->
-                                    if (c.text.contains(findText)) {
-                                        changed++
-                                        c.copy(text = c.text.replace(findText, replaceText))
-                                    } else c
-                                }
-                                Toast.makeText(context, "Changed $changed lines", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Replace All") }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text("Tap a line to edit", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Tap a line to edit", fontSize = 11.sp, color = labelColor)
                     Spacer(Modifier.height(4.dp))
                     cues.forEachIndexed { n, c ->
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable { editIndex = n }
-                                .padding(vertical = 6.dp)
+                                .padding(vertical = 5.dp)
                         ) {
                             Text(
                                 "${n + 1}   ${fmt(c.startMs)} → ${fmt(c.endMs)}",
-                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            Text(c.text, style = MaterialTheme.typography.bodyMedium)
+                            Text(c.text, fontSize = 13.sp)
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
     }
 }
