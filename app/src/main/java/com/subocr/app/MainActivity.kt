@@ -15,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,10 +34,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -278,12 +281,14 @@ fun MiniSlider(
     maxV: Float,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    trackColorOverride: Color = Color.Unspecified,
     onChange: (Float) -> Unit
 ) {
     val onC by rememberUpdatedState(onChange)
     val hi = if (maxV > minV) maxV else minV + 1f
     val primary = MaterialTheme.colorScheme.primary
-    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+    val trackColor = if (trackColorOverride != Color.Unspecified) trackColorOverride
+    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
 
     Canvas(
         modifier = modifier
@@ -342,7 +347,7 @@ fun LabeledSlider(
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        MiniSlider(value, minV, maxV, Modifier, enabled, onChange)
+        MiniSlider(value, minV, maxV, Modifier, enabled) { onChange(it) }
     }
 }
 
@@ -563,6 +568,21 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
     var rangeEndMs by remember { mutableLongStateOf(0L) }
     var timeDialog by remember { mutableIntStateOf(0) }
 
+    var showControls by remember { mutableStateOf(true) }
+    var touchStamp by remember { mutableIntStateOf(0) }
+    val poke: () -> Unit = {
+        showControls = true
+        touchStamp++
+    }
+    val ctrlAlpha by animateFloatAsState(if (showControls) 1f else 0f, label = "ctrl")
+
+    LaunchedEffect(showControls, touchStamp) {
+        if (showControls) {
+            delay(3000)
+            showControls = false
+        }
+    }
+
     val processing by ScanState.running.collectAsState()
     val progress by ScanState.progress.collectAsState()
     val foundCount by ScanState.found.collectAsState()
@@ -603,6 +623,7 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
                     rangeStartMs = 0L
                     rangeEndMs = i.durationMs
                     posMs = i.durationMs * 0.1f
+                    poke()
                 }
             }
         }
@@ -743,6 +764,7 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
                         if (t < rangeEndMs) {
                             rangeStartMs = t
                             posMs = t.toFloat()
+                            poke()
                         } else {
                             Toast.makeText(context, "Start must be before end", Toast.LENGTH_SHORT).show()
                         }
@@ -760,6 +782,7 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
                         if (t > rangeStartMs) {
                             rangeEndMs = t
                             posMs = t.toFloat()
+                            poke()
                         } else {
                             Toast.makeText(context, "End must be after start", Toast.LENGTH_SHORT).show()
                         }
@@ -772,7 +795,7 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(190.dp),
+                    .height(200.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (bmp != null) {
@@ -784,6 +807,9 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
                             .size(w, h)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.Black)
+                            .pointerInput(Unit) {
+                                detectTapGestures { poke() }
+                            }
                     ) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
@@ -801,6 +827,50 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
                                 style = Stroke(width = 2.dp.toPx())
                             )
                         }
+
+                        if (ctrlAlpha > 0.01f) {
+                            Column(
+                                Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .alpha(ctrlAlpha)
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color(0xCC000000))
+                                        )
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        fmtHms(posMs.toLong()),
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        fmtHms(i.durationMs),
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                MiniSlider(
+                                    posMs,
+                                    0f,
+                                    i.durationMs.toFloat(),
+                                    Modifier.fillMaxWidth(),
+                                    true,
+                                    Color(0x66FFFFFF)
+                                ) {
+                                    posMs = it
+                                    poke()
+                                }
+                            }
+                        }
                     }
                 } else {
                     Box(
@@ -811,12 +881,6 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
                     )
                 }
             }
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(fmtHms(posMs.toLong()), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text(fmtHms(i.durationMs), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
-            MiniSlider(posMs, 0f, i.durationMs.toFloat(), Modifier.fillMaxWidth()) { posMs = it }
 
             Row(
                 Modifier.fillMaxWidth(),
@@ -866,12 +930,17 @@ fun App(dark: Boolean, onTheme: (Int) -> Unit) {
                 onStart = { ms ->
                     rangeStartMs = ms.coerceIn(0L, max(0L, rangeEndMs - 500L))
                     posMs = rangeStartMs.toFloat()
+                    poke()
                 },
                 onEnd = { ms ->
                     rangeEndMs = ms.coerceIn(min(i.durationMs, rangeStartMs + 500L), i.durationMs)
                     posMs = rangeEndMs.toFloat()
+                    poke()
                 },
-                onSeek = { ms -> posMs = ms.toFloat() }
+                onSeek = { ms ->
+                    posMs = ms.toFloat()
+                    poke()
+                }
             )
 
             Text("SUBTITLE AREA", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = labelColor)
